@@ -12,7 +12,9 @@ from pathlib import Path
 
 from faster_whisper import WhisperModel
 from rich.console import Console
+from rich.live import Live
 from rich.status import Status
+from rich.text import Text
 
 console = Console()
 
@@ -22,8 +24,13 @@ def generate_subtitles(file_path: str, translate_to_english: bool = False) -> st
 
     Transcribes the given media file and writes the result as an SRT file in the
     same directory, with the same base name as the input file. Progress is printed
-    to the terminal using rich, including a spinner during model loading and a
-    running segment count with elapsed time during transcription.
+    to the terminal using rich, including:
+
+    - A spinner while the model is loading.
+    - A spinner while the first audio chunk is being processed (the longest
+      silent phase before any segment appears).
+    - A live elapsed-time ticker that updates continuously between segments so
+      the terminal never appears frozen.
 
     Args:
         file_path: Path to the input video or audio file.
@@ -54,23 +61,42 @@ def generate_subtitles(file_path: str, translate_to_english: bool = False) -> st
     t_start = time.monotonic()
     segments, _ = model.transcribe(str(input_path), task=task)
 
+    # Advance the generator to the first segment inside a spinner so the
+    # initial dead zone (audio decoding + first inference chunk) has visible
+    # activity instead of a frozen terminal.
+    segments_iter = iter(segments)
+    with Status("[bold yellow] Processing first chunk…[/]", console=console, spinner="dots"):
+        first_segment = next(segments_iter, None)
+
     srt_path = input_path.with_suffix(".srt")
     segment_count = 0
 
+    def _status_text(index: int) -> Text:
+        elapsed = time.monotonic() - t_start
+        return Text.from_markup(
+            f"  [dim]Processing…[/]  [dim cyan]#{index}[/]  [dim]({elapsed:.1f}s)[/]"
+        )
+
     with srt_path.open("w", encoding="utf-8") as f:
-        for index, segment in enumerate(segments, start=1):
-            start = _format_timestamp(segment.start)
-            end = _format_timestamp(segment.end)
-            text = segment.text.strip()
-            elapsed = time.monotonic() - t_start
-            segment_count = index
-            console.print(
-                f"  [dim cyan]#{index:>4}[/]  [dim]{start} → {end}[/]  "
-                f"{text}  [dim]({elapsed:.1f}s)[/]"
-            )
-            f.write(f"{index}\n")
-            f.write(f"{start} --> {end}\n")
-            f.write(f"{text}\n\n")
+        with Live(_status_text(0), console=console, refresh_per_second=10) as live:
+            segment = first_segment
+            index = 0
+            while segment is not None:
+                index += 1
+                start = _format_timestamp(segment.start)
+                end = _format_timestamp(segment.end)
+                text = segment.text.strip()
+                elapsed = time.monotonic() - t_start
+                segment_count = index
+                live.console.print(
+                    f"  [dim cyan]#{index:>4}[/]  [dim]{start} → {end}[/]  "
+                    f"{text}  [dim]({elapsed:.1f}s)[/]"
+                )
+                f.write(f"{index}\n")
+                f.write(f"{start} --> {end}\n")
+                f.write(f"{text}\n\n")
+                segment = next(segments_iter, None)
+                live.update(_status_text(index))
 
     elapsed = time.monotonic() - t_start
     console.print(
