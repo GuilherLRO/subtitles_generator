@@ -1,0 +1,8 @@
+[project]
+name = "subtitles-generator"
+version = "0.1.0"
+description = "Generate SRT subtitle files from video or audio using faster-whisper"
+requires-python = ">=3.12"
+dependencies = [
+    "faster-whisper>=1.2.1",
+]
